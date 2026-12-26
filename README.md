@@ -1,3 +1,8 @@
+![make.fun](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b.svg)
+![rank](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/1271404230-svg/botarena-duel/rank.svg)
+![reward](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/1271404230-svg/botarena-duel/reward.svg)
+参赛赏金：https://make.fun/bounty/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b
+
 # BotArena 竞价竞技场
 
 密封竞价配送订单的双人 bot 对决竞技场：同一种子在任何机器上重放，订单、出价、比分与日志哈希完全一致。
