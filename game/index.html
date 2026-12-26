@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BotArena 机器人竞价竞技场</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;background:#0b1020;color:#e8ecf8}
+header{display:flex;align-items:center;gap:18px;padding:14px 22px;background:linear-gradient(90deg,#141c3a,#1d1440);border-bottom:2px solid #f5b942}
+h1{margin:0;font-size:26px;letter-spacing:1px}h1 span{color:#f5b942}
+.sub{color:#9fb0d8;font-size:13px}
+nav{margin-left:auto;display:flex;gap:8px}
+nav button,.btn{background:#1e2a52;color:#dbe4ff;border:1px solid #3a4a86;border-radius:8px;padding:8px 14px;cursor:pointer;font-size:14px}
+nav button.on{background:#f5b942;color:#191104;font-weight:700;border-color:#f5b942}
+.btn:hover,nav button:hover{filter:brightness(1.2)}
+main{padding:18px 22px;max-width:1280px;margin:auto}
+.view{display:none}.view.on{display:block}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:#141b36;border:1px solid #2b3866;border-radius:14px;padding:16px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.card h2{margin:0 0 10px;font-size:18px;color:#ffd97a}
+.botA{border-top:4px solid #38d6c4}.botB{border-top:4px solid #ff7a59}
+.big{font-size:44px;font-weight:800;line-height:1}
+.mut{color:#9fb0d8;font-size:13px}
+.bar{height:14px;background:#0b1020;border-radius:7px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#38d6c4,#7ef0dd)}
+.botB .bar i{background:linear-gradient(90deg,#ff7a59,#ffb59d)}
+select,input{background:#0b1020;color:#e8ecf8;border:1px solid #3a4a86;border-radius:8px;padding:8px;font-size:15px}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0}
+.hash{font-family:ui-monospace,Consolas,monospace;font-size:30px;font-weight:800;color:#7ef0dd;word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:7px 8px;border-bottom:1px solid #2b3866;text-align:left}
+th{color:#ffd97a}
+tr.winA td{background:rgba(56,214,196,.12)}tr.winB td{background:rgba(255,122,89,.12)}
+tr.diff td{background:rgba(245,185,66,.18)}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;background:#24315e;font-size:12px;margin-right:6px}
+textarea{width:100%;height:150px;background:#0b1020;color:#cfe3ff;border:1px solid #3a4a86;border-radius:10px;padding:10px;font-family:ui-monospace,monospace;font-size:12px}
+code{background:#0b1020;padding:2px 6px;border-radius:5px;color:#7ef0dd}
+pre{background:#0b1020;border-radius:10px;padding:12px;overflow:auto;font-size:13px;line-height:1.55}
+.order{font-size:20px}.order b{color:#ffd97a}
+.kpi{display:flex;gap:22px;flex-wrap:wrap}.kpi div b{font-size:24px;display:block}
+</style></head><body>
+<header><div><h1>Bot<span>Arena</span> 竞价竞技场</h1><div class="sub">密封竞价配送订单 · 同种子完全可复现 · 换座再战定胜负</div></div>
+<nav id="nav"></nav></header>
+<main>
+<section class="view" id="v-arena"></section>
+<section class="view" id="v-replay"></section>
+<section class="view" id="v-board"></section>
+<section class="view" id="v-compare"></section>
+<section class="view" id="v-dev"></section>
+</main>
+<script>
+"use strict";
+/* ===== 确定性引擎：种子随机、订单序列、密封竞价、换座再战 ===== */
+function xmur3(str){let h=1779033703^str.length;for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19}return function(){h=Math.imul(h^(h>>>16),2246822507);h=Math.imul(h^(h>>>13),3266489909);return (h^=h>>>16)>>>0}}
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const COST=3, START_CAP=24, ORDERS=30;
+function ordersFor(seed){const rnd=mulberry32(xmur3(String(seed))());const out=[];
+ for(let i=0;i<ORDERS;i++)out.push({id:i+1,cap:1+Math.floor(rnd()*5),capPrice:8+Math.floor(rnd()*21)});
+ return out}
+/* bot 接口：bid(state) -> 出价整数（0=放弃）。state 含订单、双方容量/得分、剩余单、历史。 */
+const BOTS=[
+ {id:"greedy",name:"贪心猎手",desc:"只要有利润就贴着成本+1 狂抢，容量烧得快",color:"#38d6c4",
+  bid:s=>{const c=COST*s.order.cap;return s.me.cap>=s.order.cap&&c+1<=s.order.capPrice?c+1:0}},
+ {id:"value",name:"价值守望者",desc:"只抢单位利润≥2.2 的肥单，宁缺毋滥",color:"#7ef0dd",
+  bid:s=>{const c=COST*s.order.cap,room=s.order.capPrice-c;
+   if(s.me.cap<s.order.cap||room/s.order.cap<2.2)return 0;
+   return Math.min(s.order.capPrice,c+Math.max(1,Math.floor(room*0.45)))}},
+ {id:"pacer",name:"节奏大师",desc:"按剩余订单配给容量，后期逐步放宽出价",color:"#ffd97a",
+  bid:s=>{const c=COST*s.order.cap;if(s.me.cap<s.order.cap)return 0;
+   const left=s.ordersLeft,pace=s.me.cap/Math.max(1,left);
+   const urgency=left<=6?1.6:pace>1.1?0.7:1.0;
+   const bid=c+Math.max(1,Math.round((s.order.capPrice-c)*0.3*urgency));
+   return bid<=s.order.capPrice?bid:0}},
+ {id:"sniper",name:"末单狙击手",desc:"前 20 单只捡便宜，末 10 单全力清仓",color:"#ff7a59",
+  bid:s=>{const c=COST*s.order.cap;if(s.me.cap<s.order.cap)return 0;
+   if(s.ordersLeft>10)return c+2<=s.order.capPrice&&s.order.cap<=2?c+2:0;
+   return Math.min(s.order.capPrice,c+Math.max(1,Math.floor((s.order.capPrice-c)*0.6)))}},
+ {id:"mirror",name:"镜像猎手",desc:"盯对手容量：对手快没容量时抬价收割",color:"#c792ff",
+  bid:s=>{const c=COST*s.order.cap;if(s.me.cap<s.order.cap)return 0;
+   const foeWeak=s.foe.cap<6,margin=foeWeak?0.55:0.25;
+   const bid=c+Math.max(1,Math.round((s.order.capPrice-c)*margin));
+   return bid<=s.order.capPrice?bid:0}},
+ {id:"steady",name:"稳健派",desc:"永远出成本+容量，细水长流",color:"#8fd0ff",
+  bid:s=>{const c=COST*s.order.cap,b=c+s.order.cap;
+   return s.me.cap>=s.order.cap&&b<=s.order.capPrice?b:0}},
+];
+const botById=id=>BOTS.find(b=>b.id===id);
+function validBid(bid,order,cap){return Number.isInteger(bid)&&bid>COST*order.cap&&bid<=order.capPrice&&cap>=order.cap}
+function playHalf(botSeat0,botSeat1,orders){
+ const st=[{cap:START_CAP,score:0,won:0},{cap:START_CAP,score:0,won:0}];
+ const bots=[botSeat0,botSeat1],log=[];
+ orders.forEach((order,i)=>{
+  const bids=bots.map((bot,seat)=>bot.bid({order,ordersLeft:orders.length-i,
+    me:{...st[seat]},foe:{...st[1-seat]},history:log.slice()}));
+  const ok=bids.map((b,seat)=>validBid(b,order,st[seat].cap));
+  let winner=-1;
+  if(ok[0]&&ok[1])winner=bids[0]<=bids[1]?0:1; else if(ok[0])winner=0; else if(ok[1])winner=1;
+  let profit=0;
+  if(winner>=0){profit=bids[winner]-COST*order.cap;st[winner].cap-=order.cap;st[winner].score+=profit;st[winner].won++}
+  log.push({order:order.id,cap:order.cap,capPrice:order.capPrice,bids,valid:ok,winner,profit,
+    caps:[st[0].cap,st[1].cap],scores:[st[0].score,st[1].score]});
+ });
+ return {log,final:st};
+}
+function duel(idA,idB,seed){
+ const orders=ordersFor(seed),A=botById(idA),B=botById(idB);
+ const h1=playHalf(A,B,orders),h2=playHalf(B,A,orders);
+ const totalA=h1.final[0].score+h2.final[1].score,totalB=h1.final[1].score+h2.final[0].score;
+ const result={botA:idA,botB:idB,seed:String(seed),orders,half1:h1,half2:h2,totalA,totalB,
+   winner:totalA>totalB?idA:totalB>totalA?idB:"draw"};
+ result.hash=logHash(result);return result;
+}
+function logHash(r){
+ const s=JSON.stringify([r.botA,r.botB,r.seed,r.half1.log,r.half2.log,r.totalA,r.totalB]);
+ let h1=0xdeadbeef,h2=0x41c6ce57;
+ for(let i=0;i<s.length;i++){const ch=s.charCodeAt(i);
+  h1=Math.imul(h1^ch,2654435761);h2=Math.imul(h2^ch,1597334677)}
+ h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);
+ h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+ return (h2>>>0).toString(16).padStart(8,"0")+(h1>>>0).toString(16).padStart(8,"0");
+}
+/* ===== 界面：五视图 ===== */
+const $=s=>document.querySelector(s);
+const VIEWS=[["arena","竞技场"],["replay","回放"],["board","排行榜"],["compare","版本对比"],["dev","开发者"]];
+let cur="arena";
+$("#nav").innerHTML=VIEWS.map(([k,n])=>`<button data-v="${k}">${n}</button>`).join("");
+document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>show(b.dataset.v));
+function show(k){cur=k;VIEWS.forEach(([v])=>$("#v-"+v).classList.toggle("on",v===k));
+ document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.v===k));
+ ({arena:renderArena,replay:renderReplay,board:renderBoard,compare:renderCompare,dev:renderDev})[k]()}
+const botOpts=sel=>BOTS.map(b=>`<option value="${b.id}"${b.id===sel?" selected":""}>${b.name}</option>`).join("");
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+/* --- Arena 实时对决 --- */
+let A={a:"value",b:"sniper",seed:"20261228",step:0,playing:false,timer:null};
+function renderArena(){
+ const r=duel(A.a,A.b,A.seed),half=A.step<=30?1:2,idx=A.step<=30?A.step:A.step-30;
+ const h=half===1?r.half1:r.half2,seatA=half===1?0:1;
+ const shown=h.log.slice(0,idx),last=shown[shown.length-1];
+ const capA=last?last.caps[seatA]:START_CAP,capB=last?last.caps[1-seatA]:START_CAP;
+ const scA=(half===2?r.half1.final[0].score:0)+(last?last.scores[seatA]:0);
+ const scB=(half===2?r.half1.final[1].score:0)+(last?last.scores[1-seatA]:0);
+ const next=h.log[idx];
+ $("#v-arena").innerHTML=`
+ <div class="controls"><label>选手甲 <select id="selA">${botOpts(A.a)}</select></label>
+ <label>选手乙 <select id="selB">${botOpts(A.b)}</select></label>
+ <label>种子 <input id="seed" value="${esc(A.seed)}" size="12"></label>
+ <button class="btn" id="play">${A.playing?"暂停":"播放"}</button>
+ <button class="btn" id="step">单步</button><button class="btn" id="reset">重置</button>
+ <span class="pill">${half===1?"上半场":"下半场 · 换座"}</span><span class="pill">第 ${idx}/30 单</span></div>
+ <div class="grid">
+  <div class="card botA"><h2>${botById(A.a).name}</h2><div class="mut">${botById(A.a).desc}</div>
+   <div class="big">${scA} 分</div><div class="bar"><i style="width:${capA/START_CAP*100}%"></i></div>
+   <div class="mut">剩余容量 ${capA}/${START_CAP}</div></div>
+  <div class="card botB"><h2>${botById(A.b).name}</h2><div class="mut">${botById(A.b).desc}</div>
+   <div class="big">${scB} 分</div><div class="bar"><i style="width:${capB/START_CAP*100}%"></i></div>
+   <div class="mut">剩余容量 ${capB}/${START_CAP}</div></div>
+ </div>
+ <div class="card" style="margin-top:16px"><h2>${next?"下一单":"对决结束"}</h2>
+ ${next?`<div class="order">订单 #${next.order} · 容量 <b>${next.cap}</b> · 上限价 <b>${next.capPrice}</b> · 成本 ${COST*next.cap} 点</div>`
+ :`<div class="order">总分 ${r.totalA} : ${r.totalB} · ${r.winner==="draw"?"平局":"胜者 "+botById(r.winner).name}</div>`}
+ <div class="mut" style="margin-top:10px">种子 <b>${esc(A.seed)}</b> · 日志哈希</div><div class="hash">${r.hash}</div></div>
+ <div class="card" style="margin-top:16px"><h2>本场订单记录</h2>${logTable(shown,half===1?A.a:A.b,half===1?A.b:A.a)}</div>`;
+ $("#selA").onchange=e=>{A.a=e.target.value;A.step=0;renderArena()};
+ $("#selB").onchange=e=>{A.b=e.target.value;A.step=0;renderArena()};
+ $("#seed").onchange=e=>{A.seed=e.target.value;A.step=0;renderArena()};
+ $("#step").onclick=()=>{if(A.step<60)A.step++;renderArena()};
+ $("#reset").onclick=()=>{A.step=0;A.playing=false;clearInterval(A.timer);renderArena()};
+ $("#play").onclick=()=>{A.playing=!A.playing;
+  if(A.playing){A.timer=setInterval(()=>{if(A.step>=60){A.playing=false;clearInterval(A.timer)}else A.step++;renderArena()},650)}
+  else clearInterval(A.timer);renderArena()};
+}
+function logTable(log,idSeat0,idSeat1){
+ if(!log.length)return '<div class="mut">尚未开始，点播放或单步。</div>';
+ return `<table><tr><th>单</th><th>容量</th><th>上限价</th><th>${botById(idSeat0).name}出价</th><th>${botById(idSeat1).name}出价</th><th>胜者</th><th>利润</th><th>比分</th></tr>`+
+ log.map(e=>`<tr class="${e.winner===0?"winA":e.winner===1?"winB":""}"><td>#${e.order}</td><td>${e.cap}</td><td>${e.capPrice}</td>
+ <td>${e.valid[0]?e.bids[0]:e.bids[0]+"（无效）"}</td><td>${e.valid[1]?e.bids[1]:e.bids[1]+"（无效）"}</td>
+ <td>${e.winner<0?"无人接单":botById(e.winner===0?idSeat0:idSeat1).name}</td><td>${e.profit}</td><td>${e.scores[0]}:${e.scores[1]}</td></tr>`).join("")+"</table>";
+}
+/* --- Replay 回放解释 --- */
+let R={a:"pacer",b:"mirror",seed:"arena-7"};
+function explain(e,id0,id1){
+ const names=[botById(id0).name,botById(id1).name];
+ if(e.winner<0)return `双方出价均无效或放弃（${e.bids.join(" / ")}），订单流拍。`;
+ const w=e.winner,l=1-w;
+ if(!e.valid[l])return `${names[w]} 以 ${e.bids[w]} 独家有效出价拿下，利润 ${e.profit}；${names[l]} 出价 ${e.bids[l]} 无效。`;
+ if(e.bids[0]===e.bids[1])return `同价 ${e.bids[0]}，固定座位优先，${names[w]} 拿下，利润 ${e.profit}。`;
+ return `${names[w]} 出价 ${e.bids[w]} 低于 ${names[l]} 的 ${e.bids[l]}，密封竞价低价胜，利润 ${e.profit}。`;
+}
+function renderReplay(){
+ const r=duel(R.a,R.b,R.seed);
+ const rows=(h,id0,id1)=>h.log.map(e=>`<tr class="${e.winner===0?"winA":e.winner===1?"winB":""}"><td>#${e.order}</td><td>${e.cap}</td><td>${e.capPrice}</td><td>${e.bids[0]}</td><td>${e.bids[1]}</td><td>${explain(e,id0,id1)}</td></tr>`).join("");
+ $("#v-replay").innerHTML=`
+ <div class="controls"><label>选手甲 <select id="rA">${botOpts(R.a)}</select></label>
+ <label>选手乙 <select id="rB">${botOpts(R.b)}</select></label>
+ <label>种子 <input id="rSeed" value="${esc(R.seed)}" size="12"></label></div>
+ <div class="card"><h2>回放结果</h2><div class="kpi">
+ <div><b>${r.totalA}:${r.totalB}</b>总分</div><div><b>${r.winner==="draw"?"平局":botById(r.winner).name}</b>胜者</div>
+ <div><b>${esc(R.seed)}</b>种子</div></div>
+ <div class="mut" style="margin-top:8px">日志哈希</div><div class="hash">${r.hash}</div>
+ <div class="mut">同一种子在任何机器上重放，订单、出价与哈希完全一致。</div></div>
+ <div class="card" style="margin-top:16px"><h2>上半场逐单解释</h2>
+ <table><tr><th>单</th><th>容量</th><th>上限价</th><th>${botById(R.a).name}</th><th>${botById(R.b).name}</th><th>为什么</th></tr>${rows(r.half1,R.a,R.b)}</table></div>
+ <div class="card" style="margin-top:16px"><h2>下半场（换座）逐单解释</h2>
+ <table><tr><th>单</th><th>容量</th><th>上限价</th><th>${botById(R.b).name}</th><th>${botById(R.a).name}</th><th>为什么</th></tr>${rows(r.half2,R.b,R.a)}</table></div>`;
+ $("#rA").onchange=e=>{R.a=e.target.value;renderReplay()};
+ $("#rB").onchange=e=>{R.b=e.target.value;renderReplay()};
+ $("#rSeed").onchange=e=>{R.seed=e.target.value;renderReplay()};
+}
+/* --- Leaderboard 循环赛 --- */
+function league(seeds){
+ const rows=BOTS.map(b=>({id:b.id,w:0,d:0,l:0,pts:0,score:0,games:0}));
+ const byId=Object.fromEntries(rows.map(r=>[r.id,r]));
+ for(let i=0;i<BOTS.length;i++)for(let j=i+1;j<BOTS.length;j++)
+  for(const seed of seeds){const r=duel(BOTS[i].id,BOTS[j].id,seed);
+   const x=byId[BOTS[i].id],y=byId[BOTS[j].id];x.games++;y.games++;
+   x.score+=r.totalA;y.score+=r.totalB;
+   if(r.winner===BOTS[i].id){x.w++;y.l++;x.pts+=3}
+   else if(r.winner===BOTS[j].id){y.w++;x.l++;y.pts+=3}
+   else{x.d++;y.d++;x.pts++;y.pts++}}
+ return rows.sort((p,q)=>q.pts-p.pts||q.score-p.score);
+}
+let boardSeeds=["s1","s2","s3","s4","s5"];
+function renderBoard(){
+ const rows=league(boardSeeds);
+ $("#v-board").innerHTML=`<div class="card"><h2>循环赛排行榜</h2>
+ <div class="mut">${BOTS.length} 个参考 bot 两两对决 × ${boardSeeds.length} 个种子（${boardSeeds.join("、")}），胜 3 分平 1 分。</div>
+ <table><tr><th>名次</th><th>Bot</th><th>胜</th><th>平</th><th>负</th><th>联赛分</th><th>总得分</th><th>平均分</th><th>打法</th></tr>
+ ${rows.map((r,i)=>`<tr><td>${i+1}</td><td><b style="color:${botById(r.id).color}">${botById(r.id).name}</b></td>
+ <td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td><b>${r.pts}</b></td><td>${r.score}</td>
+ <td>${(r.score/r.games).toFixed(1)}</td><td class="mut">${botById(r.id).desc}</td></tr>`).join("")}</table></div>
+ <div class="card" style="margin-top:16px"><h2>规则速览</h2><div class="mut">
+ 每局 30 单，容量 1–5、上限价 8–28；每 bot 起始 24 容量。有效出价须高于成本（3 点/容量）、不高于上限价且容量足够；
+ 最低有效出价胜，平局固定座位优先；胜者扣容量、得「出价 − 成本」。同序列换座再打一场，总分高者胜。</div></div>`;
+}
+/* --- Version comparison 版本对比 --- */
+let C={x:"value",y:"pacer"};
+function renderCompare(){
+ const foes=BOTS.filter(b=>b.id!==C.x&&b.id!==C.y).slice(0,3);
+ const seeds=["cmp-1","cmp-2","cmp-3"];
+ let diffRows="",sumX=0,sumY=0;
+ for(const foe of foes)for(const seed of seeds){
+  const rx=duel(C.x,foe.id,seed),ry=duel(C.y,foe.id,seed);
+  sumX+=rx.totalA;sumY+=ry.totalA;
+  const all=(r,meSeat)=>[...r.half1.log.map(e=>({...e,half:1})),...r.half2.log.map(e=>({...e,half:2}))];
+  const lx=all(rx),ly=all(ry);
+  lx.forEach((e,i)=>{const f=ly[i];
+   const wx=e.winner===(e.half===1?0:1),wy=f.winner===(f.half===1?0:1);
+   if(wx!==wy||e.profit!==f.profit)
+    diffRows+=`<tr class="diff"><td>${foe.name}</td><td>${seed}</td><td>${e.half===1?"上":"下"} #${e.order}</td>
+    <td>${e.cap} / ${e.capPrice}</td><td>${wx?"拿下 +"+e.profit:"未拿下"}</td><td>${wy?"拿下 +"+f.profit:"未拿下"}</td></tr>`});
+ }
+ $("#v-compare").innerHTML=`
+ <div class="controls"><label>版本 X <select id="cX">${botOpts(C.x)}</select></label>
+ <label>版本 Y <select id="cY">${botOpts(C.y)}</select></label>
+ <span class="mut">对同三位对手（${foes.map(f=>f.name).join("、")}）× 同 3 个种子</span></div>
+ <div class="grid"><div class="card botA"><h2>X · ${botById(C.x).name}</h2><div class="big">${sumX} 分</div>
+ <div class="mut">${botById(C.x).desc}</div></div>
+ <div class="card botB"><h2>Y · ${botById(C.y).name}</h2><div class="big">${sumY} 分</div>
+ <div class="mut">${botById(C.y).desc}</div></div></div>
+ <div class="card" style="margin-top:16px"><h2>差异订单（两版本结果不同的单）</h2>
+ ${diffRows?`<table><tr><th>对手</th><th>种子</th><th>半场/单</th><th>容量/上限价</th><th>X 结果</th><th>Y 结果</th></tr>${diffRows}</table>`
+ :'<div class="mut">无差异订单。</div>'}</div>`;
+ $("#cX").onchange=e=>{C.x=e.target.value;renderCompare()};
+ $("#cY").onchange=e=>{C.y=e.target.value;renderCompare()};
+}
+/* --- Developer 开发者 --- */
+function renderDev(){
+ const sample=duel("value","sniper","20261228");
+ $("#v-dev").innerHTML=`<div class="card"><h2>Bot 接口</h2>
+ <div class="mut">每个 bot 是一个纯函数：给定当前状态返回整数出价，0 表示放弃。禁止随机与时钟，保证同种子完全确定。</div>
+ <pre>bid(state) -&gt; integer
+state = {
+  order:     { id, cap, capPrice },   // 本单容量与上限价
+  ordersLeft: number,                  // 含本单的剩余订单数
+  me:  { cap, score, won },            // 我的剩余容量/得分/胜单
+  foe: { cap, score, won },            // 对手同上
+  history: [ ... ]                     // 本半场已完成订单日志
+}
+// 有效出价: bid &gt; 3*order.cap, bid &lt;= order.capPrice, me.cap &gt;= order.cap</pre>
+ <div class="mut">新增 bot：在 <code>BOTS</code> 数组加一项 <code>{id,name,desc,color,bid}</code> 即可，
+ 竞技场、回放、排行榜、版本对比会自动收录。</div></div>
+ <div class="card" style="margin-top:16px"><h2>对决日志 JSON 导出 / 导入</h2>
+ <textarea id="logJson">${esc(JSON.stringify({botA:sample.botA,botB:sample.botB,seed:sample.seed,totalA:sample.totalA,totalB:sample.totalB,hash:sample.hash},null,2))}</textarea>
+ <div class="controls"><button class="btn" id="exportBtn">导出当前示例日志</button>
+ <button class="btn" id="importBtn">导入并校验哈希</button><span id="importMsg" class="mut"></span></div>
+ <div class="mut">导入时按 botA/botB/seed 重算对决并比对 hash，一致即日志可信。</div></div>`;
+ $("#exportBtn").onclick=()=>{const r=duel(A.a,A.b,A.seed);
+  $("#logJson").value=JSON.stringify({botA:r.botA,botB:r.botB,seed:r.seed,totalA:r.totalA,totalB:r.totalB,hash:r.hash},null,2)};
+ $("#importBtn").onclick=()=>{try{const j=JSON.parse($("#logJson").value);
+   const r=duel(j.botA,j.botB,j.seed);
+   $("#importMsg").textContent=r.hash===j.hash?`校验通过：重算哈希 ${r.hash} 与日志一致，总分 ${r.totalA}:${r.totalB}。`
+    :`校验失败：重算哈希 ${r.hash} ≠ 日志 ${j.hash}。`;
+  }catch(e){$("#importMsg").textContent="JSON 解析失败："+e.message}};
+}
+show("arena");
+</script>
+</body></html>
